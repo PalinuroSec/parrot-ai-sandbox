@@ -1,0 +1,6 @@
+{
+  "name": "parrot-sandbox",
+  "version": "0.1.0",
+  "description": "Evidence-analysis guidance for an operator-bound Parrot execution environment. Requires separate executor configuration.",
+  "skills": "./skills/"
+}

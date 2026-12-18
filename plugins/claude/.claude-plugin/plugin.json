@@ -1,0 +1,5 @@
+{
+  "name": "parrot-sandbox",
+  "version": "0.1.0",
+  "description": "Operator-bound offline evidence workspace. Requires the Parrot sandbox runner."
+}

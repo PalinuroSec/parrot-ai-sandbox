@@ -1,0 +1,6 @@
+{
+  "hooks": {
+    "PreToolUse": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/parrot-sandbox", "args": ["plugin-guard"], "onFailure": "block"}]}],
+    "PreSkillShellCommand": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/parrot-sandbox", "args": ["plugin-guard"], "onFailure": "block"}]}]
+  }
+}

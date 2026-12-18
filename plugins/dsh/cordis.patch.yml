@@ -1,0 +1,3 @@
+- insert:
+    - id: parrot-workspace-policy
+      name: dsh-parrot-sandbox

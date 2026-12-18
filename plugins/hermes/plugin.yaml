@@ -1,0 +1,5 @@
+name: parrot-sandbox
+version: 0.1.0
+description: Operator-bound offline evidence workspace.
+provides_tools: [workspace_shell]
+provides_hooks: [pre_tool_call]

@@ -1,0 +1,8 @@
+# Operator-managed CODEX_HOME/environments.toml, outside the guest.
+default = "parrot"
+include_local = false
+
+[[environments]]
+id = "parrot"
+program = "/usr/local/bin/parrot-sandbox"
+args = ["plugin-codex-executor"]

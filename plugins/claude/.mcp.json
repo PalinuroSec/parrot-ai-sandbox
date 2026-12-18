@@ -1,0 +1,8 @@
+{
+  "workspace": {
+    "type": "stdio",
+    "command": "${CLAUDE_PLUGIN_ROOT}/bin/parrot-sandbox",
+    "args": ["plugin-mcp"],
+    "env": {"PARROT_BINDING": "${PARROT_BINDING}"}
+  }
+}

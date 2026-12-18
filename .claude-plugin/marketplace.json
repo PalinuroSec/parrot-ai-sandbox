@@ -1,0 +1,5 @@
+{
+  "name": "parrot-security",
+  "owner": {"name": "Parrot Security"},
+  "plugins": [{"name": "parrot-sandbox", "source": "./plugins/claude", "description": "Offline Parrot evidence workspace"}]
+}
