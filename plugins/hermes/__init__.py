@@ -1,10 +1,11 @@
 """Hermes adapter. The operator's plugin manager controls activation."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
-RUNNER = Path(__file__).resolve().parent / "bin" / "parrot-sandbox"
+RUNNER = Path(__file__).resolve().parent / "bin" / ("parrot-sandbox.exe" if os.name == "nt" else "parrot-sandbox")
 TOOL = "workspace_shell"
 
 

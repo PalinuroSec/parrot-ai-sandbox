@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
+import { parse, posix, relative, resolve, sep } from "node:path";
 import {
   createBashTool, createEditTool, createReadTool, createWriteTool,
   type BashOperations, type ExtensionAPI,
@@ -11,7 +11,8 @@ import {
 // prefix only; all resulting paths are operands inside the guest.
 function guestPath(path: string): string {
   const cwd = process.cwd();
-  return path === cwd || path.startsWith(cwd + sep) ? resolve("/work", relative(cwd, path)) : path;
+  if (path === cwd || path.startsWith(cwd + sep)) return posix.resolve("/work", relative(cwd, path).split(sep).join("/"));
+  return sep === "\\" ? posix.resolve("/", path.slice(parse(path).root.length).split(sep).join("/")) : path;
 }
 
 function run(argv: string[], data: (chunk: Buffer) => void, options: {

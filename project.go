@@ -12,9 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -25,7 +25,7 @@ const idleGrace = time.Minute
 var projectName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 
 func projectDir(name string) (string, error) {
-	if !projectName.MatchString(name) {
+	if !projectName.MatchString(name) || !filepath.IsLocal(name) {
 		return "", errors.New("project name must be 1–63 letters, digits, underscores or hyphens, beginning with a letter or digit")
 	}
 	base := os.Getenv("XDG_DATA_HOME")
@@ -34,6 +34,11 @@ func projectDir(name string) (string, error) {
 			return "", errors.New("PARROT_PROJECT_HOME must be an absolute bind-mount-compatible path")
 		}
 		return filepath.Join(root, name), nil
+	}
+	if base == "" {
+		if runtime.GOOS == "windows" {
+			base = os.Getenv("LocalAppData")
+		}
 	}
 	if base == "" {
 		home, err := os.UserHomeDir()
@@ -64,22 +69,10 @@ func privateDir(dir string, create bool) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
+	if !info.IsDir() || !privateDirectory(dir, info) {
 		return fmt.Errorf("expected an operator-owned private directory: %s", dir)
 	}
 	return nil
-}
-
-func lockFile(path string, mode int) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = syscall.Flock(int(f.Fd()), mode); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
 }
 
 // Only adopt a directory we created. In particular -stop-project must not
@@ -89,7 +82,7 @@ func lockProject(dir string, create bool) (*os.File, error) {
 	if err := privateDir(root, create); err != nil {
 		return nil, err
 	}
-	lock, err := lockFile(filepath.Join(root, "."+filepath.Base(dir)+".lock"), syscall.LOCK_EX)
+	lock, err := lockFile(filepath.Join(root, "."+filepath.Base(dir)+".lock"), lockExclusive)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +188,6 @@ func openProject(ctx context.Context, name, image, scope, evidence string) (stri
 	if err != nil {
 		return "", "", nil, err
 	}
-	runtime := filepath.Join(dir, "run")
 	work := filepath.Join(dir, "work")
 	created := cid == ""
 	if cid != "" {
@@ -218,7 +210,7 @@ func openProject(ctx context.Context, name, image, scope, evidence string) (stri
 		}
 		return "", "", nil, err
 	}
-	lease, err := lockFile(filepath.Join(runtime, "users"), syscall.LOCK_SH)
+	lease, err := lockFile(coordPath(dir, cid, "users"), lockShared)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -240,7 +232,7 @@ func createProject(ctx context.Context, dir, imageID, scope, evidence, policy st
 	if err != nil {
 		return "", err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0002 != 0 {
+	if !info.IsDir() || !safeWorkDir(work, info) {
 		return "", fmt.Errorf("expected a dedicated, non-world-writable directory: %s", work)
 	}
 	runtime := filepath.Join(dir, "run")
@@ -271,6 +263,9 @@ func createProject(ctx context.Context, dir, imageID, scope, evidence, policy st
 		return "", err
 	}
 	uid, gid := os.Getuid(), os.Getgid()
+	if uid < 0 {
+		uid, gid = 65534, 65534
+	} // Linux guest on a Windows host.
 	if uid == 0 {
 		uid, gid = 65534, 65534
 		if err := os.Chown(work, uid, gid); err != nil {
@@ -297,11 +292,11 @@ func createProject(ctx context.Context, dir, imageID, scope, evidence, policy st
 	return cid, nil
 }
 
-// Pass the locked descriptor to the child. Concurrent opens cannot start two
-// reapers; a later attach recovers if the previous reaper was killed.
+// Unix can pass a flock to the child; Windows claims its lock on startup.
+// A later attach recovers if the previous reaper was killed.
 func ensureReaper(dir, cid string) error {
-	watch, err := lockFile(filepath.Join(dir, "run", "watch"), syscall.LOCK_EX|syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	watch, err := lockFile(coordPath(dir, cid, "watch"), lockTryExclusive)
+	if errors.Is(err, errLockBusy) {
 		return nil
 	}
 	if err != nil {
@@ -313,8 +308,7 @@ func ensureReaper(dir, cid string) error {
 		return err
 	}
 	reaper := exec.Command(binary, "project-reap", filepath.Base(dir), cid)
-	reaper.ExtraFiles = []*os.File{watch}
-	reaper.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	configureReaper(reaper, watch)
 	if err = reaper.Start(); err != nil {
 		return err
 	}
@@ -340,14 +334,46 @@ func stopNamedProject(ctx context.Context, name string) error {
 			return err
 		}
 	}
+	return cleanRuntime(dir, cid)
+}
+
+func coordPath(dir, cid, kind string) string {
+	if runtime.GOOS == "windows" {
+		// NTFS can keep an unlinked file pending until the last handle closes.
+		// A replacement generation must be able to create its own lease at once.
+		return filepath.Join(dir, "."+cid+"."+kind)
+	}
+	return filepath.Join(dir, "run", kind)
+}
+
+func cleanRuntime(dir, cid string) error {
+	if runtime.GOOS == "windows" && cid != "" {
+		for _, kind := range []string{"users", "watch"} {
+			if err := os.Remove(coordPath(dir, cid, kind)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
 	return os.RemoveAll(filepath.Join(dir, "run"))
 }
 
 func reapProject(ctx context.Context, name, cid string) error {
+	decoded, err := hex.DecodeString(cid)
+	if err != nil || len(decoded) != 32 {
+		return errors.New("invalid reaper container ID")
+	}
 	dir, err := projectDir(name)
 	if err != nil {
 		return err
 	}
+	release, err := claimWatch(ctx, dir, cid)
+	if errors.Is(err, errLockBusy) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
 	ticker := time.NewTicker(idleGrace)
 	defer ticker.Stop()
 	for {
@@ -373,15 +399,14 @@ func reapIfIdle(ctx context.Context, dir, cid string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	runtime := filepath.Join(dir, "run")
 	if current == "" {
-		return true, os.RemoveAll(runtime)
+		return true, cleanRuntime(dir, cid)
 	}
 	if current != cid {
 		return true, nil
 	}
-	lease, err := lockFile(filepath.Join(runtime, "users"), syscall.LOCK_EX|syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	lease, err := lockFile(coordPath(dir, cid, "users"), lockTryExclusive)
+	if errors.Is(err, errLockBusy) {
 		return false, nil
 	}
 	if err != nil {
@@ -398,5 +423,5 @@ func reapIfIdle(ctx context.Context, dir, cid string) (bool, error) {
 	if err := remove(cid); err != nil {
 		return false, err
 	}
-	return true, os.RemoveAll(runtime)
+	return true, cleanRuntime(dir, cid)
 }

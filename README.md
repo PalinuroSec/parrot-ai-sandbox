@@ -8,9 +8,40 @@ The aim is to spend fewer tokens writing and debugging one-off scripts when an e
 
 **Current status:** development packages for Claude Code, Codex, OpenCode V2, Hermes, and DeepSeek Harness (dsh), plus a Pi launcher and extension. Pi 1.10.0 has been tested end to end. The other adapters have not. The packages are not published in the official plugin stores. Named project workspaces have no external network access.
 
+## Binary downloads
+
+Release builds produce one ZIP per harness and host platform. Pick the architecture of the **machine running the harness**, not the architecture of the container image. For example, `parrot-sandbox-opencode-v1.2.3-darwin-arm64.zip` is the OpenCode package for an Apple silicon Mac. The version is illustrative; the build does not publish releases.
+
+| Host | Architectures |
+| --- | --- |
+| Linux | amd64, arm64, riscv64 |
+| macOS (`darwin`) | amd64 (Intel), arm64 (Apple silicon) |
+| Windows | amd64, arm64 |
+
+Verify the archive against the release's `SHA256SUMS`, extract into a dedicated directory, and follow its `INSTALL.txt`. Downloads include the runner and the files for just that harness; Pi embeds its adapter in the executable. No Go toolchain is needed to use an archive. You still need the host harness, a local Docker-compatible engine running **Linux containers**, and a compatible Parrot OCI image. On Docker Desktop, evidence, work and staging paths must be shared with the Linux VM. On Windows, use a private local NTFS directory under your user profile (the runner checks ACLs using Windows PowerShell); the Pi launcher needs a directly executable Pi CLI. For Codex, point `environments.toml` to the extracted executable's **absolute path**, including `.exe` on Windows.
+
+These are compilation targets. They don't imply that every upstream harness or image is available for every architecture, or that macOS and Windows runtime isolation has been qualified. In particular, test cancellation, file sharing, process cleanup and sandbox enforcement on each native host before distribution. The archives are unsigned and not notarized.
+
+## Building release artifacts in CI
+
+Run from the repository root with a **host-native** Go 1.24+ toolchain. This entry point needs no CI-specific configuration, package downloads, containers, C compiler or installed harnesses:
+
+```sh
+go run ./cmd/release -list
+go run ./cmd/release -version v1.2.3 -out dist
+```
+
+The second command cross-compiles seven runners and writes **42 ZIPs plus `SHA256SUMS`** to a new `dist` directory. CI can upload those files directly. For parallel jobs, use one of the pairs from `-list`:
+
+```sh
+go run ./cmd/release -version v1.2.3 -target windows/arm64 -out dist-windows-arm64
+```
+
+Each target job produces six uniquely named ZIPs and its own checksum file. Combine the checksum files when collecting separate jobs; don't overwrite them with each other. Supply the release tag as `-version`, pin the Go toolchain in CI, and use a fresh output directory. Neither command installs or publishes anything. On Linux, `sha256sum -c SHA256SUMS` verifies the downloads from inside the output directory.
+
 ## Start a workspace
 
-You'll need Linux, Go 1.24 or newer to build, a local Docker-compatible engine, and a trusted Parrot image already present in that engine. The packaging script builds the Go runner and puts a copy in each plugin directory. It doesn't install anything or download dependencies.
+For local development on Linux, the following builds all plugin directories for the current machine. If using a downloaded ZIP, skip the build and substitute the runner path from `INSTALL.txt` in the workspace command.
 
 ```sh
 sh package-plugins.sh "$PWD/release"
@@ -37,7 +68,7 @@ To stop a project immediately, including any attached sessions' workload:
 ./release/parrot-sandbox -stop-project case-17
 ```
 
-Start a fresh session to get a new binding after a stop, timeout or container loss. An old binding names the old container ID; it cannot switch to the replacement. Without `-project`, the launcher retains its original one-container-per-launch behavior: `/work` is temporary and the workload uses **host networking**.
+Start a fresh session to get a new binding after a stop, timeout or container loss. An old binding names the old container ID; it cannot switch to the replacement. Without `-project`, `/work` is temporary. Downloadable analysis bundles use **no external workload network** in either mode. The existing local development build uses **host networking** for unnamed containers.
 
 ## Connect your harness
 

@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 const run = promisify(execFile);
-const runner = fileURLToPath(new URL('./bin/parrot-sandbox', import.meta.url));
+const runner = fileURLToPath(new URL(process.platform === 'win32' ? './bin/parrot-sandbox.exe' : './bin/parrot-sandbox', import.meta.url));
 
 export default {
   id: 'parrot-sandbox',

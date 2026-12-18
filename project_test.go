@@ -94,7 +94,7 @@ func TestProjectLifecycle(t *testing.T) {
 	}
 	b.release()
 	past := time.Now().Add(-2 * idleGrace)
-	if err := os.Chtimes(filepath.Join(dir, "run", "users"), past, past); err != nil {
+	if err := os.Chtimes(coordPath(dir, b.cid, "users"), past, past); err != nil {
 		t.Fatal(err)
 	}
 	if done, err := reapIfIdle(ctx, dir, b.cid); err != nil || !done {

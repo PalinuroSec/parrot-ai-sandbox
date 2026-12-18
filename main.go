@@ -26,6 +26,10 @@ var adapter []byte
 //go:embed plugins/codex/skills/offline-analysis/SKILL.md
 var skill []byte
 
+// Downloadable analysis bundles pin disposable workspaces to the offline
+// policy at link time. Preserve the existing local launcher's default.
+var disposableNetwork = "host"
+
 func id(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
@@ -151,7 +155,7 @@ func launch(ctx context.Context) error {
 	var cid, work string
 	var release func()
 	if *project == "" {
-		cid, err = startContainer(ctx, *image, "parrot-pi-"+trace, evidence, []string{"--network=host", "--user=65534:65534", "--tmpfs=/work:rw,nosuid,nodev,size=256m,mode=1777"})
+		cid, err = startContainer(ctx, *image, "parrot-pi-"+trace, evidence, []string{"--network=" + disposableNetwork, "--user=65534:65534", "--tmpfs=/work:rw,nosuid,nodev,size=256m,mode=1777"})
 		release = func() {
 			if err := remove(cid); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -266,7 +270,7 @@ func startContainer(ctx context.Context, image, name, evidence string, options [
 
 // Copy regular files, never mount an operator's directory, devices or sockets.
 func snapshot(src, dst string) error {
-	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	in, err := openInput(src)
 	if err != nil {
 		return err
 	}

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const runner = fileURLToPath(new URL('./bin/parrot-sandbox', import.meta.url));
+const runner = fileURLToPath(new URL(process.platform === 'win32' ? './bin/parrot-sandbox.exe' : './bin/parrot-sandbox', import.meta.url));
 export const name = 'parrot-workspace-policy';
 export const inject = ['tools'];
 
