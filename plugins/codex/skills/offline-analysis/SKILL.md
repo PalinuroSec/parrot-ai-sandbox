@@ -5,7 +5,7 @@ description: Analyze supplied logs and captures using the operator-selected evid
 
 # Offline evidence analysis
 
-Work within the operator's stated scope. Inputs are in `/evidence`; use `/work` for scratch files. Start with the narrowest command that can answer the question. Prefer an existing tool to reimplementing its parser. When present, `nest list` distinguishes installed tools from repository packages and tools featured in other images. Availability varies; use `command -v` to check a local executable. Work with the installed software.
+Work within the operator's stated scope. Inputs are in `/evidence`; write reports to `/work` and use `/tmp` for scratch files. Start with the narrowest command that can answer the question. Prefer an existing tool to reimplementing its parser. When present, `nest list` distinguishes installed tools from repository packages and tools featured in other images. Availability varies; use `command -v` to check a local executable. Work with the installed software.
 
 | Tool | When to choose it | Example |
 | --- | --- | --- |

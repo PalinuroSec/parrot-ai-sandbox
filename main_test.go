@@ -48,6 +48,7 @@ func TestPiBoundary(t *testing.T) {
 	}
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "parrot-pi")
+	t.Setenv("PARROT_PROJECT_HOME", filepath.Join(dir, "projects"))
 	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
@@ -124,7 +125,7 @@ func TestPiBoundary(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "-scope", "Inspect supplied sample.", "-audit", filepath.Join(dir, "audit"), "-image", image, "-models", model, "-model", "fixture/fixture", input)
+	cmd := exec.CommandContext(ctx, binary, "-project", "fixture", "-scope", "Inspect supplied sample.", "-audit", filepath.Join(dir, "audit"), "-image", image, "-models", model, "-model", "fixture/fixture", input)
 	cmd.Env = append(os.Environ(), "PI_OFFLINE=1")
 	out, err := cmd.CombinedOutput()
 	server.Close()

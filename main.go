@@ -36,7 +36,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	var err error
-	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "plugin-") {
+	if len(os.Args) == 4 && os.Args[1] == "project-reap" {
+		err = reapProject(ctx, os.Args[2], os.Args[3])
+	} else if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "plugin-") {
 		err = pluginMain(ctx, os.Args[1:])
 	} else if os.Getenv("PARROT_SESSION") != "" {
 		err = guest(ctx, os.Args[1:])
@@ -44,8 +46,7 @@ func main() {
 		err = launch(ctx)
 	}
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
+		if exit, ok := err.(*exec.ExitError); ok {
 			os.Exit(exit.ExitCode())
 		}
 		fmt.Fprintln(os.Stderr, err)
@@ -66,6 +67,8 @@ func remove(name string) error {
 
 func launch(ctx context.Context) error {
 	workspace := flag.Bool("workspace", false, "open an operator-owned workspace for harness plugins instead of launching Pi")
+	project := flag.String("project", "", "named project with a persistent /work directory")
+	stopProject := flag.String("stop-project", "", "remove the named project's container and preserve its work")
 	image := flag.String("image", "docker.parrot.run/parrotsec/core:latest", "trusted, locally installed Parrot image")
 	scope := flag.String("scope", "", "authorized offline analysis objective (required)")
 	auditRoot := flag.String("audit", "", "parent directory for private session logs (required)")
@@ -76,6 +79,12 @@ func launch(ctx context.Context) error {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	if *stopProject != "" {
+		if flag.NFlag() != 1 || flag.NArg() != 0 {
+			return errors.New("use -stop-project on its own")
+		}
+		return stopNamedProject(ctx, *stopProject)
+	}
 	if strings.TrimSpace(*scope) == "" || *auditRoot == "" || *image == "" || strings.HasPrefix(*image, "-") {
 		return errors.New("provide -scope, -audit and a valid image reference")
 	}
@@ -86,6 +95,29 @@ func launch(ctx context.Context) error {
 	}
 	if err := os.MkdirAll(filepath.Dir(audit), 0700); err != nil {
 		return err
+	}
+	if *project != "" {
+		dir, err := projectDir(*project)
+		if err != nil {
+			return err
+		}
+		root := filepath.Dir(dir)
+		if err := privateDir(root, true); err != nil {
+			return err
+		}
+		root, err = filepath.EvalSymlinks(root)
+		if err != nil {
+			return err
+		}
+		for _, p := range []string{filepath.Dir(audit), os.TempDir()} {
+			resolved, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				return err
+			}
+			if rel, err := filepath.Rel(root, resolved); err != nil || filepath.IsLocal(rel) {
+				return errors.New("keep audit and temporary directories outside the managed projects tree")
+			}
+		}
 	}
 	if err := os.Mkdir(audit, 0700); err != nil {
 		return err
@@ -116,24 +148,41 @@ func launch(ctx context.Context) error {
 			return err
 		}
 	}
-	name := "parrot-pi-" + trace
-	cid, err := startContainer(ctx, *image, name, evidence)
+	var cid, work string
+	var release func()
+	if *project == "" {
+		cid, err = startContainer(ctx, *image, "parrot-pi-"+trace, evidence, []string{"--network=host", "--user=65534:65534", "--tmpfs=/work:rw,nosuid,nodev,size=256m,mode=1777"})
+		release = func() {
+			if err := remove(cid); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}
+	} else {
+		cid, work, release, err = openProject(ctx, *project, *image, *scope, evidence)
+	}
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := remove(cid); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+	defer release()
+	if *project != "" {
+		if err := os.RemoveAll(evidence); err != nil {
+			return err
 		}
-	}()
+	}
 	resolved, err := exec.CommandContext(ctx, "docker", "inspect", "--format", "{{.Image}}", cid).Output()
 	if err != nil {
 		return fmt.Errorf("identify running image: %w", err)
 	}
-	manifest, err := json.Marshal(map[string]string{
+	metadata := map[string]string{
 		"trace_id": trace, "image": *image, "image_id": strings.TrimSpace(string(resolved)),
 		"container": cid, "scope": *scope, "started": time.Now().UTC().Format(time.RFC3339Nano),
-	})
+	}
+	if *project != "" {
+		metadata["project"] = *project
+		metadata["work"] = work
+		fmt.Fprintln(os.Stderr, "Project work:", work)
+	}
+	manifest, err := json.Marshal(metadata)
 	if err != nil {
 		return err
 	}
@@ -144,13 +193,22 @@ func launch(ctx context.Context) error {
 	if *workspace {
 		// Clients with native remote file operations (notably Codex) resolve
 		// workspace instructions inside the guest, not in the host plugin.
-		seed := exec.CommandContext(ctx, "docker", "exec", "-i", cid, "tee", "/work/AGENTS.md")
-		seed.Stdin = strings.NewReader(workspaceInstructions(*scope))
-		seed.Stderr = os.Stderr
-		if err := seed.Run(); err != nil {
-			return fmt.Errorf("initialize workspace instructions: %w", err)
+		if *project == "" {
+			seed := exec.CommandContext(ctx, "docker", "exec", "-i", cid, "tee", "/work/AGENTS.md")
+			seed.Stdin = strings.NewReader(workspaceInstructions(*scope))
+			seed.Stderr = os.Stderr
+			if err := seed.Run(); err != nil {
+				return fmt.Errorf("initialize workspace instructions: %w", err)
+			}
 		}
 		fmt.Println(filepath.Join(audit, "session.json"))
+		if *project != "" {
+			err := exec.CommandContext(ctx, "docker", "wait", cid).Run()
+			if ctx.Err() == nil {
+				return err
+			}
+			return nil
+		}
 		<-ctx.Done()
 		return nil
 	}
@@ -186,12 +244,14 @@ func preparePi(tmp, binary, models string) error {
 	return nil
 }
 
-func startContainer(ctx context.Context, image, name, evidence string) (string, error) {
-	create := exec.CommandContext(ctx, "docker", "run", "--detach", "--init", "--rm", "--pull=never", "--name", name,
-		"--network=host", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65534:65534",
-		"--pids-limit=128", "--cpus=1", "--memory=512m", "--tmpfs=/work:rw,nosuid,nodev,size=256m,mode=1777",
-		"--tmpfs=/tmp:rw,nosuid,nodev,size=64m,mode=1777", "--mount", "type=bind,source="+evidence+",target=/evidence,readonly",
-		"--workdir=/work", "--entrypoint=/bin/sleep", image, "28800")
+func startContainer(ctx context.Context, image, name, evidence string, options []string) (string, error) {
+	args := []string{"run", "--detach", "--init", "--rm", "--pull=never", "--name", name,
+		"--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+		"--pids-limit=128", "--cpus=1", "--memory=512m",
+		"--tmpfs=/tmp:rw,nosuid,nodev,size=64m,mode=1777", "--mount", "type=bind,source=" + evidence + ",target=/evidence,readonly",
+		"--workdir=/work", "--entrypoint=/bin/sleep"}
+	args = append(args, options...)
+	create := exec.CommandContext(ctx, "docker", append(args, image, "28800")...)
 	create.Stderr = os.Stderr
 	container, err := create.Output()
 	if err != nil {

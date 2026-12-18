@@ -6,7 +6,7 @@ The other half of the project is a curated collection of cybersecurity skills. A
 
 The aim is to spend fewer tokens writing and debugging one-off scripts when an existing tool already answers the question. Whether the shortlist improves cost, speed, or accuracy is a benchmark question; we don't yet have results to report.
 
-**Current status:** development packages for Claude Code, Codex, OpenCode V2, Hermes, and DeepSeek Harness (dsh), plus a Pi launcher and extension. Pi 1.10.0 has been tested end to end. The other adapters have not. The packages are not published in the official plugin stores. The current workspace has no external network access; it supports analysis of supplied files, without live traffic capture or package downloads.
+**Current status:** development packages for Claude Code, Codex, OpenCode V2, Hermes, and DeepSeek Harness (dsh), plus a Pi launcher and extension. Pi 1.10.0 has been tested end to end. The other adapters have not. The packages are not published in the official plugin stores. Named project workspaces have no external network access.
 
 ## Start a workspace
 
@@ -14,18 +14,30 @@ You'll need Linux, Go 1.24 or newer to build, a local Docker-compatible engine, 
 
 ```sh
 sh package-plugins.sh "$PWD/release"
-./release/parrot-sandbox -workspace \
+./release/parrot-sandbox -workspace -project case-17 \
   -image docker.parrot.run/parrotsec/core:latest \
   -audit "$HOME/parrot-audit" \
   -scope 'Find timeout events in sample.log and cite the line numbers.' \
   ./sample.log
 ```
 
-Use a new directory for the build output. Pass evidence files after the flags; each must be a regular file with a distinct basename. The runner copies them into `/evidence`, which is read-only. Commands start in `/work`, a writable directory shared by tool calls for the life of the container.
+Use a new directory for the build output. Pass evidence files after the flags; each must be a regular file with a distinct basename. The runner copies them into `/evidence`, which is read-only. Commands start in `/work`. For `case-17` the default host path is `~/.local/share/parrot-sandbox/projects/case-17/work`. The runner prints the actual path and records it in `session.json`. Put a file there from the host, or write a report there from the guest. Use `/tmp` for disposable scratch.
 
 Leave the workspace process running. It prints an absolute path ending in `session.json` on stdout. In a second terminal, set `PARROT_BINDING` to **that path** before starting the harness. The variable must reach the process that loads the plugin, which may be a background server rather than the terminal UI. Start a fresh session in a dedicated, trusted profile. Use a separate workspace for each scope: two clients given the same binding share the same `/work`.
 
-When finished, save any results you need, end the harness session, and stop the workspace process. The container and its scratch files are removed. The host audit directory remains.
+### Project lifetime
+
+Open the same `-project` again to attach another session. Concurrent launches share one container only if the scope, resolved image, evidence filenames and contents, and project policy match. Each launch has its own audit directory. Use another project name for a separate working directory and container. `PARROT_PROJECT_HOME` can point to a dedicated private projects directory; otherwise the runner uses `parrot-sandbox/projects` under `$XDG_DATA_HOME` (default `~/.local/share`). Keep this location and the Docker engine consistent across launches. Never use the guest's `work` directory as a trusted harness profile or extension directory.
+
+Closing one launcher releases its attachment. A per-project housekeeping process checks once a minute and removes the container and staged evidence after all launchers have detached for at least one minute on normal shutdown. Attachment locks also release if a launcher crashes. The container itself expires after eight hours. On the next open the runner checks its project label and cleans stale runtime state before creating a replacement. Reports under `work` and host audit logs survive all of these operations.
+
+To stop a project immediately, including any attached sessions' workload:
+
+```sh
+./release/parrot-sandbox -stop-project case-17
+```
+
+Start a fresh session to get a new binding after a stop, timeout or container loss. An old binding names the old container ID; it cannot switch to the replacement. Without `-project`, the launcher retains its original one-container-per-launch behavior: `/work` is temporary and the workload uses **host networking**.
 
 ## Connect your harness
 
@@ -51,7 +63,7 @@ Paths below refer to the **built release directory**. The plugin manager and exe
 **Pi.** The launcher starts both the workspace and Pi, so there is no separate binding step. Run the following *instead of* starting a workspace with `-workspace`:
 
 ```sh
-./release/parrot-sandbox -audit "$HOME/parrot-audit" \
+./release/parrot-sandbox -project case-17 -audit "$HOME/parrot-audit" \
   -scope 'Find timeout events in sample.log and cite the line numbers.' \
   -models "$HOME/.pi/agent/models.json" -model local/my-model ./sample.log
 ```
@@ -60,7 +72,7 @@ Substitute your configured provider/model. For a built-in provider, omit `-model
 
 ## Isolation and audit logs
 
-The guest runs as UID 65534 with a read-only root filesystem, dropped Linux capabilities, no privilege escalation, and CPU, memory, process and scratch-space limits. It shares the host kernel. `--network=none` applies to the **workload**. The harness can still reach its model provider, and evidence returned in a tool result can become part of a model request.
+Named projects use a non-root guest identity and check that it can create a file under `/work`. Rootless Podman uses `keep-id`; other user namespace mappings must allow the guest to write the dedicated work directory. There is no world-writable fallback. `/work` uses host disk space rather than a bounded tmpfs. The guest has a read-only image, dropped Linux capabilities, no privilege escalation, and CPU, memory and process limits. It shares the host kernel. `--network=none` applies to the **named project workload**. The harness can still reach its model provider, and evidence returned in a tool result can become part of a model request.
 
 Each session gets a private subdirectory under `-audit`:
 
